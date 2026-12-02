@@ -27,6 +27,7 @@ OpenFrame is a ChipFoundry project template that provides only a bare padframe (
 ## Documentation & Resources
 For detailed hardware specifications and design guidelines, refer to the following official documents:
 
+* **[Verifying an OpenFrame design with cocotb](docs/cocotb_verification.md)**: How `cf verify` simulates the chip, the test API reference (`test_configure`, `drive_gpio`, `monitor_gpio_range`, ...), recipes and troubleshooting.
 * **[ChipFoundry Marketplace](https://platform.chipfoundry.io/marketplace)**: Access additional IP blocks, EDA tools, and shuttle services.
 
 ---
@@ -167,6 +168,8 @@ Run every test in the list:
 cf verify --all
 cf verify --all --sim gl
 ```
+
+To write tests for your own design, see [Verifying an OpenFrame design with cocotb](docs/cocotb_verification.md). It documents every method available on the test environment and the differences from the Caravel cocotb API.
 
 ---
 

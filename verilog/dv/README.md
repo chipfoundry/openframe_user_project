@@ -16,6 +16,8 @@
 # SPDX-License-Identifier: Apache-2.0
 -->
 
+> **cocotb tests (`cf verify`)** are documented in [docs/cocotb_verification.md](../../docs/cocotb_verification.md). They need only Docker and `cf setup`. The rest of this page describes the older Verilog testbench flow (`gpio_vector`), which has its own toolchain requirements.
+
 # Simulation Environment Setup
 
 There are two options for setting up the simulation environment: 
