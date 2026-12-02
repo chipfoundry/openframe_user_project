@@ -556,6 +556,21 @@ cd ip/CF_ROM_SYNC && python3 scripts/program_cf_rom_sync.py image.hex --sim buil
 
 The generated model holds one image for the module, so every `CF_ROM_SYNC` instance reads the same bytes. A design whose ROM instances differ needs a model that loads a file per instance; see [Data files and the working directory](#data-files-and-the-working-directory). The IP's `doc/PROGRAMMING.md` has the details.
 
+### `CF_SRAM` macros at gate level
+
+A netlist that contains a `CF_SRAM` macro needs one extra step, or every pad reads `X`.
+
+The SRAM has two supply-switch control pins, `vpwrac` and `vpwrpc`, which the RTL ties to `1'b1`. Hardening turns that constant into a tie cell powered from `vccd1`. The SRAM's simulation model drives its supply pins while those controls are not 1, and at time 0 the tie cell's output is `X`. The model therefore drives `X` onto `vccd1`, which keeps the tie cell at `X`, and the supply never recovers. RTL simulation is not affected because the constant is a real 1.
+
+[`add_ram_workaround.py`](https://github.com/chipfoundry/caravel_user_sram/blob/main/verilog/dv/add_ram_workaround.py) from the `caravel_user_sram` example fixes this. It rewrites those two connections in the netlist to `1'b1` when `COCOTB_SIM` is defined, which the flow defines for every simulation, and leaves them unchanged for every other tool. Copy it to `verilog/dv/` and run it on each netlist that instantiates the SRAM:
+
+```bash
+venv-cocotb/bin/python verilog/dv/add_ram_workaround.py --gl verilog/gl/openframe_project_wrapper.v
+```
+
+- It edits the file in place. Hardening writes a new netlist, so run it again after every `cf harden`.
+- It only matches a connection followed by a comma. If `vpwrac` or `vpwrpc` is the last connection of an instance it is left alone, so check with `grep -c COCOTB_SIM` that you get two matches per SRAM instance.
+
 Gate-level is much slower. For the template's timer, RTL took 3 s and gate-level 44 s on the same machine, most of it compiling the cell library. Run RTL on every change and gate-level before submission.
 
 ## Results, logs and waveforms
@@ -602,7 +617,7 @@ As a rough guide to run time, the same 1.3 ms (51,000 testbench cycles) of the t
 | `Include file x.svh not found` | The directory is not on the include path. Add `-I <dir>` to a `-v` line; see [Telling the simulator about your RTL](#telling-the-simulator-about-your-rtl). |
 | `Segmentation fault` at the end of `compilation.log` | Icarus crashed on a construct it does not support. See [SystemVerilog that Icarus rejects](#systemverilog-that-icarus-rejects). |
 | `$readmemh: Unable to open ... for reading` | Relative path. See [Data files and the working directory](#data-files-and-the-working-directory). |
-| Every pad is `X` at gate level, including the ones the test drives | A supply inside the wrapper is `X`, so every cell output is `X`. Read `dut.uut.user_project.vccd1.value.binstr`. If it is `x` while `dut.vccd1_tb` is `1`, a macro's simulation model is driving its own supply pin. `input port ... is coerced to inout` warnings in `compilation.log` name the pin. |
+| Every pad is `X` at gate level, including the ones the test drives | A supply inside the wrapper is `X`, so every cell output is `X`. Read `dut.uut.user_project.vccd1.value.binstr`. If it is `x` while `dut.vccd1_tb` is `1` and the design contains a `CF_SRAM` macro, the netlist needs the [SRAM workaround](#cf_sram-macros-at-gate-level). |
 | `AttributeError: 'OpenFrame_env' object has no attribute ...` | The code was written for `Caravel_env`. See the table below. |
 | `cf verify` stops with `caravel_cocotb not found` | Run `cf setup --only-cocotb` |
 | `cf verify --list` ends in a `FileNotFoundError` for `.cf/project.json` | Run `cf init` first |
