@@ -291,6 +291,20 @@ When a check fails on an unexpected 0, look at this first.
 
 The pad cells are the real sky130 models. If a pad is not configured as an input, your logic sees a constant on `gpio_in`, whatever the test drives. Pull-ups and pull-downs work: an undriven pad in `CF_gpio_config` mode 3 reads 1.
 
+### Registers start as `X`
+
+Icarus is a 4-state simulator. A register holds `X` until something assigns it, and an `X` in a condition or a counter usually stays `X`. Verilator and an FPGA start every register at a definite value, so a design can pass there and produce only `X` here.
+
+- Hold reset for as long as the design really needs. If the reset pad goes through a synchronizer or a debouncer, a pulse of a few clocks never reaches the logic.
+- Logic with no reset at all, such as a debounce counter, only becomes defined once its inputs force it to. Drive its input low, then high, so it sees a transition.
+- Check that reset arrived before testing anything else: `dut.uut.user_project.<path>.rst.value.binstr`.
+
+Gate-level simulation behaves the same way, so this also matters for the hardened design.
+
+### A coroutine that is not awaited does nothing
+
+Calling an `async def` helper without `await` (or `cocotb.start_soon`) creates the coroutine and discards it. Nothing is driven and no error is raised. The only trace is a line in `test.log`: `RuntimeWarning: coroutine 'send_bits' was never awaited`.
+
 ### `UART` and `SPI` from `caravel_cocotb` do not work here
 
 Both helper classes are importable but need methods that only `Caravel_env` has. Constructing either with an `OpenFrame_env` raises `AttributeError: 'OpenFrame_env' object has no attribute 'get_clock_obj'`. Use the [UART recipe](#uart) below.
@@ -484,14 +498,47 @@ Rules:
 - A line must start with `-v` or `-sv`. Both behave the same. **Any other line is ignored without a message.**
 - `$(USER_PROJECT_VERILOG)` is your `verilog/` directory. `$(PDK_ROOT)`, `$(PDK)` and `$(CARAVEL_VERILOG_PATH)` are also substituted.
 - `*` wildcards are expanded.
-- A `-I <dir>` on a line adds an include search directory. `verilog/rtl` is always searched.
+- `verilog/rtl` is always on the include search path. To add another directory, put `-I <dir>` between the `-v` and the file name on any one line. It applies to the whole compile:
+
+  ```
+  -v -I $(USER_PROJECT_VERILOG)/rtl/terminal $(USER_PROJECT_VERILOG)/rtl/terminal/palette.sv
+  ```
+
+  A `-I` or `-i` on a line of its own is ignored, like any other line that does not start with `-v` or `-sv`.
 - The listed files are turned into one file of `` `include `` statements, in the order listed, and compiled as a single unit by `iverilog -g2012`. Order therefore matters: list packages and definitions before the files that use them. A `` `default_nettype none`` or a `` `define`` in one file carries into the files after it, so end each file with `` `default_nettype wire``.
 - A file whose name ends in `defines.v` is moved to the front.
-- Your SystemVerilog has to be accepted by Icarus Verilog as well as by the synthesis flow.
+- Your SystemVerilog has to be accepted by Icarus Verilog 12 as well as by the synthesis flow. See [SystemVerilog that Icarus rejects](#systemverilog-that-icarus-rejects).
 
 You do not list the padframe, the I/O cells or the `sky130_fd_sc_hd` and `sky130_fd_sc_hvl` standard cells. The harness adds those. List everything else your wrapper instantiates, including simulation models for IP macros such as ROMs and SRAMs.
 
 These defines are set for every simulation: `OPENFRAME`, `COCOTB_SIM`, `FUNCTIONAL`, `USE_POWER_PINS`, `UNIT_DELAY=#1`, `IVERILOG`, `sky130`, and `SIM` (set to `"RTL"` or `"GL"`). Gate-level adds `GL`. Because `USE_POWER_PINS` is defined, every module with power ports must have them connected, in RTL simulation too.
+
+### SystemVerilog that Icarus rejects
+
+Icarus Verilog 12 supports less SystemVerilog than Verilator or Quartus. Two constructs are known to stop a design that those tools accept:
+
+| Construct | What Icarus does | Portable form |
+| :--- | :--- | :--- |
+| `$bits(<signal>)` in a parameter override, as in `foo #(.W($bits(data))) u (...)` | Crashes. `compilation.log` ends with `Segmentation fault` and no other message. | `$bits(<type>)`, or the constant that sizes the signal |
+| An enum assigned from a conditional, as in `state = c ? A : B;` | `error: This assignment requires an explicit cast.` | `if (c) state = A; else state = B;` |
+
+When `compilation.log` ends in `Segmentation fault`, search it for `error:` first. Icarus often crashes after reporting a real error further up, and the lines starting `sorry:` are only notes.
+
+### Data files and the working directory
+
+The simulator's working directory is the test's own results directory, `verilog/dv/cocotb/sim/<run>/<SIM>-<test>/`. It is created empty for every run, so a relative path in `$readmemh` or `$fopen` never finds a file, and you cannot put files there beforehand.
+
+Use an absolute path built from `USER_PROJECT_ROOT`, a string define the flow sets to the project root for every simulation:
+
+```verilog
+`ifdef USER_PROJECT_ROOT
+    $readmemh({`USER_PROJECT_ROOT, "/verilog/rtl/font.hex"}, mem);
+`else
+    $readmemh("font.hex", mem);
+`endif
+```
+
+The project root is mounted in the container at the same path, so this works under Docker. A missing file is not fatal: Icarus prints `$readmemh: Unable to open ... for reading` in `test.log` and carries on with the memory full of `X`.
 
 ## Gate-level simulation
 
@@ -542,7 +589,12 @@ As a rough guide to run time, the same 1.3 ms (51,000 testbench cycles) of the t
 | `FileNotFoundError: ... user_proj_tests/user_proj_tests.yaml` | `--all` needs that list file. See [Adding a test](#adding-a-test). |
 | A pad always reads 0 | It is `X` or `Z`. Read `dut.gpioN_monitor.value.binstr`. `z`: nothing drives it, so check the pad's output configuration. `x`: contention, or an uninitialised register behind it. |
 | Your design never sees an input you drive | The pad is not configured as an input, or the test drove it but never awaited anything |
-| Outputs stay `X` at RTL | The design has no reset path from a pad or from `resetb_l`, or the clock pad is not being driven |
+| Outputs stay `X` at RTL | Reset never reached the logic, or the clock pad is not being driven. See [Registers start as `X`](#registers-start-as-x). |
+| The design ignores a stimulus the test "sent" | The helper was called without `await`. Look for `was never awaited` in `test.log`. |
+| `Include file x.svh not found` | The directory is not on the include path. Add `-I <dir>` to a `-v` line; see [Telling the simulator about your RTL](#telling-the-simulator-about-your-rtl). |
+| `Segmentation fault` at the end of `compilation.log` | Icarus crashed on a construct it does not support. See [SystemVerilog that Icarus rejects](#systemverilog-that-icarus-rejects). |
+| `$readmemh: Unable to open ... for reading` | Relative path. See [Data files and the working directory](#data-files-and-the-working-directory). |
+| Every pad is `X` at gate level, including the ones the test drives | A supply inside the wrapper is `X`, so every cell output is `X`. Read `dut.uut.user_project.vccd1.value.binstr`. If it is `x` while `dut.vccd1_tb` is `1`, a macro's simulation model is driving its own supply pin. `input port ... is coerced to inout` warnings in `compilation.log` name the pin. |
 | `AttributeError: 'OpenFrame_env' object has no attribute ...` | The code was written for `Caravel_env`. See the table below. |
 | `cf verify` stops with `caravel_cocotb not found` | Run `cf setup --only-cocotb` |
 | `cf verify --list` ends in a `FileNotFoundError` for `.cf/project.json` | Run `cf init` first |
