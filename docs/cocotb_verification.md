@@ -548,6 +548,14 @@ The project root is mounted in the container at the same path, so this works und
 2. List each netlist in `includes.gl.caravel_user_project`, macros before the wrapper.
 3. Add the simulation models of any hard IP (ROM, SRAM) to the same file. A netlist only instantiates them.
 
+Some IPs ship an empty or all-zero model and need a step of their own before they simulate with real contents. `CF_ROM_SYNC` is one: its shipped model reads as zeros, and `hdl/gl/CF_ROM_SYNC.v` is an empty blackbox. Generate a programmed model from your image with the script in the IP, then list `build/CF_ROM_SYNC_sim.v` in both include files in place of the shipped model:
+
+```bash
+cd ip/CF_ROM_SYNC && python3 scripts/program_cf_rom_sync.py image.hex --sim build/CF_ROM_SYNC_sim.v --lvs build/CF_ROM_SYNC_lvs.v --image-out build/CF_ROM_SYNC.rom
+```
+
+The generated model holds one image for the module, so every `CF_ROM_SYNC` instance reads the same bytes. A design whose ROM instances differ needs a model that loads a file per instance; see [Data files and the working directory](#data-files-and-the-working-directory). The IP's `doc/PROGRAMMING.md` has the details.
+
 Gate-level is much slower. For the template's timer, RTL took 3 s and gate-level 44 s on the same machine, most of it compiling the cell library. Run RTL on every change and gate-level before submission.
 
 ## Results, logs and waveforms
